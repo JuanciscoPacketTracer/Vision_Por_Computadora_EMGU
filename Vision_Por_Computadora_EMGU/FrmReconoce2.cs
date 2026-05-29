@@ -1,57 +1,379 @@
 using Emgu.CV;
 using Emgu.CV.CvEnum;
 using Emgu.CV.Structure;
+using Emgu.CV.Util;
+using MySql.Data.MySqlClient;
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace Vision_Por_Computadora_EMGU
 {
     public partial class FrmReconoce2 : Form
     {
-        public FrmReconoce2()
+        private const string ConnectionString = "Server=localhost;Database=ReconocimientoDB;Uid=root;Pwd=rootroot;";
+
+        private enum RecognitionMode
         {
-            InitializeComponent();
+            Personas,
+            Carros,
+            Gatos
         }
 
-        // Image variables
         private Mat? _imagenOriginal;
         private Mat? _imagenActual;
+        private VideoCapture? _captureVideo;
+        private Thread? _captureThread;
+        private volatile bool _running;
 
-        // Webcam variables
-        private VideoCapture? captureVideo;
-        private Thread? captureThread;
-        private volatile bool _running = false;
-
-        // Video playback variables
         private VideoCapture? _videoCapture;
         private Thread? _videoThread;
-        private volatile bool _videoPlaybackRunning = false;
-
-        // Synchronization
+        private volatile bool _videoPlaybackRunning;
+        private volatile bool _isPaused;
+        private readonly object _pauseLock = new();
         private readonly object _paramsLock = new();
         private readonly object _imgLock = new();
         private readonly object _facesLock = new();
 
-        // Image processing parameters
-        private int _brightness = 0;
-        private double _contrast = 1.0;
-        private double _sharpness = 0.0;
-        private bool _flipHorizontal = false;
-        private bool _flipVertical = false;
-        private bool _faceRecognitionEnabled = false;
+        private RecognitionMode _recognitionMode = RecognitionMode.Personas;
+        private CascadeClassifier? _faceDetector;
+        private CascadeClassifier? _eyeDetector;
 
-        // Face recognition variables
-        private CascadeClassifier? _faceCascade;
-        private CascadeClassifier? _eyeCascade;
-        private List<Mat> _detectedFaces = new();
-        private int _currentFaceIndex = 0;
-        private DateTime _lastFaceUpdate = DateTime.MinValue;
-        private DateTime _lastNavigationTime = DateTime.MinValue;
+        private readonly List<Mat> _detectedFaces = new();
+        private int _currentFaceIndex;
 
-        private void CargarImagenDesdeRuta(string ruta)
+        private int _selectedRostroId = -1;
+        private string? _selectedRostroNombre;
+        private DateTime? _selectedRostroFecha;
+
+        public FrmReconoce2()
+        {
+            InitializeComponent();
+            _recognitionMode = RecognitionMode.Personas;
+            AplicarEstilo();
+        }
+
+        private void AplicarEstilo()
+        {
+            this.BackColor = Estilos.Fondo;
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.Font = Estilos.FuenteNormal;
+
+            Estilos.EstilizarBoton(BtnFoto, "🖼️ Cargar Foto");
+            Estilos.EstilizarBoton(BtnVideo, "📷 Webcam");
+            Estilos.EstilizarBoton(BtnArchivoVideo, "🎥 Video");
+            Estilos.EstilizarBoton(BtnPausa, "⏸️ Pausar");
+            Estilos.EstilizarBoton(BtnLeft, "◄ Anterior");
+            Estilos.EstilizarBoton(BtnRight, "Siguiente ►");
+            Estilos.EstilizarBoton(BtnGuardar, "💾 Guardar");
+            Estilos.EstilizarBoton(BtnEmail, "📧 Enviar Email");
+            Estilos.EstilizarBoton(BtnCerrar, "❌ Cerrar", true);
+
+            Estilos.EstilizarLabel(lblNombre);
+            Estilos.EstilizarLabel(LblFecha);
+            Estilos.EstilizarLabel(label2);
+            Estilos.EstilizarLabel(label1);
+            Estilos.EstilizarLabel(lblcount);
+
+            Estilos.EstilizarTextBox(TbNombre);
+            Estilos.EstilizarTextBox(TbFecha);
+            Estilos.EstilizarTextBox(TbHora);
+            Estilos.EstilizarTextBox(TbEmail);
+
+            Estilos.EstilizarRadioButtonComoBoton(RbPersonas);
+            Estilos.EstilizarRadioButtonComoBoton(RbGatos);
+            Estilos.EstilizarRadioButtonComoBoton(RbCarros);
+
+            Estilos.EstilizarDataGridView(dataGridView1);
+
+            Estilos.EstilizarImageBoxLive(IBMedia);
+            Estilos.EstilizarImageBoxProcesado(IBRostro);
+            Estilos.EstilizarImageBoxProcesado(IBAlmacenada);
+        }
+
+        private void FrmReconoce2_Load(object sender, EventArgs e)
+        {
+            LoadRostrosGrid();
+            LoadDetectors(_recognitionMode);
+        }
+
+        private void BtnCerrar_Click(object sender, EventArgs e)
+        {
+            Close();
+        }
+
+        private void FrmReconoce2_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            StopWebCam();
+            StopVideoPlayback();
+            ClearImageBoxes();
+            ClearDetectedFaces();
+            ResetDetectors();
+            _imagenOriginal?.Dispose();
+            _imagenActual?.Dispose();
+        }
+
+        private void BtnFoto_Click(object sender, EventArgs e)
+        {
+            using OpenFileDialog ofd = new();
+            ofd.Title = "Selecciona una imagen";
+            ofd.Filter = "Image Files | *.jpg;*.jpeg;*.png;*.bmp";
+            ofd.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+            if (ofd.ShowDialog() == DialogResult.OK)
+            {
+                LoadImageFromFile(ofd.FileName);
+            }
+        }
+
+        private void BtnVideo_Click(object sender, EventArgs e)
+        {
+            if (_running) return;
+
+            StopVideoPlayback();
+            ClearImageBoxes();
+            ClearDetectedFaces();
+
+            RecognitionMode mode;
+            lock (_paramsLock)
+            {
+                mode = _recognitionMode;
+            }
+
+            if (!LoadDetectors(mode)) return;
+
+            _captureVideo?.Dispose();
+            _captureVideo = new VideoCapture(0);
+            if (!_captureVideo.IsOpened)
+            {
+                MessageBox.Show("No se pudo abrir la cámara.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _captureVideo?.Dispose();
+                _captureVideo = null;
+                return;
+            }
+
+            _running = true;
+            _isPaused = false;
+            SetPauseButtonState(true, "Pausar");
+
+            _captureThread = new Thread(ProcessWebCam) { IsBackground = true };
+            _captureThread.Start();
+        }
+
+        private void BtnArchivoVideo_Click(object sender, EventArgs e)
+        {
+            if (_videoPlaybackRunning) return;
+
+            StopWebCam();
+            ClearImageBoxes();
+            ClearDetectedFaces();
+
+            using OpenFileDialog ofd = new();
+            ofd.Title = "Selecciona un video";
+            ofd.Filter = "Video Files | *.mp4;*.avi;*.mov;*.mkv";
+
+            if (ofd.ShowDialog() != DialogResult.OK) return;
+
+            RecognitionMode mode;
+            lock (_paramsLock)
+            {
+                mode = _recognitionMode;
+            }
+
+            if (!LoadDetectors(mode)) return;
+
+            _videoCapture?.Dispose();
+            _videoCapture = new VideoCapture(ofd.FileName);
+            if (!_videoCapture.IsOpened)
+            {
+                MessageBox.Show("No se pudo abrir el video.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _videoCapture?.Dispose();
+                _videoCapture = null;
+                return;
+            }
+
+            _videoPlaybackRunning = true;
+            _isPaused = false;
+            SetPauseButtonState(true, "Pausar");
+
+            _videoThread = new Thread(ProcessVideoFile) { IsBackground = true };
+            _videoThread.Start();
+        }
+
+        private void BtnPausa_Click(object sender, EventArgs e)
+        {
+            if (!_running && !_videoPlaybackRunning) return;
+
+            lock (_pauseLock)
+            {
+                _isPaused = !_isPaused;
+            }
+
+            SetPauseButtonState(true, _isPaused ? "Reanudar" : "Pausar");
+        }
+
+        private void RecognitionMode_CheckedChanged(object sender, EventArgs e)
+        {
+            RecognitionMode selectedMode = RbCarros.Checked
+                ? RecognitionMode.Carros
+                : RbGatos.Checked
+                    ? RecognitionMode.Gatos
+                    : RecognitionMode.Personas;
+
+            lock (_paramsLock)
+            {
+                _recognitionMode = selectedMode;
+            }
+
+            LoadDetectors(selectedMode);
+        }
+
+        private void BtnLeft_Click(object sender, EventArgs e)
+        {
+            lock (_facesLock)
+            {
+                if (_currentFaceIndex > 0)
+                {
+                    _currentFaceIndex--;
+                }
+            }
+
+            DisplayCurrentFace();
+            UpdateFaceNavigationUI();
+        }
+
+        private void BtnRight_Click(object sender, EventArgs e)
+        {
+            lock (_facesLock)
+            {
+                if (_currentFaceIndex < _detectedFaces.Count - 1)
+                {
+                    _currentFaceIndex++;
+                }
+            }
+
+            DisplayCurrentFace();
+            UpdateFaceNavigationUI();
+        }
+
+        private void BtnGuardar_Click(object sender, EventArgs e)
+        {
+            DateTime now = DateTime.Now;
+            TbFecha.Text = now.ToString("yyyy-MM-dd");
+            TbHora.Text = now.ToString("HH:mm:ss");
+
+            string nombre = TbNombre.Text.Trim();
+            if (string.IsNullOrWhiteSpace(nombre))
+            {
+                MessageBox.Show("Ingrese un nombre antes de guardar.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            byte[]? imagenBytes = GetImageBytesFromImageBox(IBRostro);
+            if (imagenBytes == null || imagenBytes.Length == 0)
+            {
+                MessageBox.Show("No hay una imagen visible en IBRostro para guardar.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                using MySqlConnection connection = new(ConnectionString);
+                using MySqlCommand command = new("INSERT INTO Rostros (NombreRostro, FechaRostro, HoraRostro, ImagenRostro) VALUES (@Nombre, @Fecha, @Hora, @Imagen)", connection);
+                command.Parameters.Add("@Nombre", MySqlDbType.VarChar).Value = nombre;
+                command.Parameters.Add("@Fecha", MySqlDbType.Date).Value = now.Date;
+                command.Parameters.Add("@Hora", MySqlDbType.Time).Value = now.TimeOfDay;
+                command.Parameters.Add("@Imagen", MySqlDbType.LongBlob).Value = imagenBytes;
+                connection.Open();
+                command.ExecuteNonQuery();
+                LoadRostrosGrid();
+
+                MessageBox.Show("Registro guardado correctamente.", "Éxito", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error al guardar el registro: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnEmail_Click(object sender, EventArgs e)
+        {
+            string email = TbEmail.Text.Trim();
+            if (string.IsNullOrWhiteSpace(email))
+            {
+                MessageBox.Show("Ingrese un correo electrónico antes de enviar.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!IsValidEmail(email))
+            {
+                MessageBox.Show("El correo electrónico no es válido.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            byte[]? imagenBytes = GetImageBytesFromImageBox(IBAlmacenada);
+            if (imagenBytes == null || imagenBytes.Length == 0)
+            {
+                MessageBox.Show("No hay una imagen visible en IBAlmacenada para enviar. Selecciona un registro de la tabla.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (_selectedRostroId == -1)
+            {
+                MessageBox.Show("No hay un registro seleccionado. Haz clic en una fila de la tabla.", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                DateTime now = DateTime.Now;
+                string imageName = $"{_selectedRostroNombre ?? "Imagen"}_{now:yyyyMMdd_HHmmss}.png";
+                string additionalInfo = $"\n\nID: {_selectedRostroId}\nNombre: {_selectedRostroNombre}\nFecha: {_selectedRostroFecha:dd/MM/yyyy}";
+
+                EmailService emailService = new();
+                _ = emailService.SendCapturedImageEmailAsyncToCustomEmail(imagenBytes, imageName, now, email, additionalInfo);
+
+                MessageBox.Show("Correo enviado correctamente.", "Éxito", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error al enviar correo: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private bool IsValidEmail(string email)
+        {
+            try
+            {
+                var addr = new System.Net.Mail.MailAddress(email);
+                return addr.Address == email;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void dataGridView1_CellContentClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0) return;
+
+            DataGridViewRow row = dataGridView1.Rows[e.RowIndex];
+            if (row.Cells["Id"]?.Value == null) return;
+
+            if (!int.TryParse(row.Cells["Id"]?.Value?.ToString(), out int idRostro)) return;
+
+            _selectedRostroId = idRostro;
+            _selectedRostroNombre = row.Cells["Nombre"]?.Value?.ToString();
+            _selectedRostroFecha = DateTime.TryParse(row.Cells["Fecha"]?.Value?.ToString(), out DateTime fecha) ? fecha : null;
+
+            LoadStoredImageIntoAlmacenada(idRostro);
+        }
+
+        private void LoadImageFromFile(string ruta)
         {
             try
             {
@@ -73,7 +395,7 @@ namespace Vision_Por_Computadora_EMGU
                 _imagenActual = _imagenOriginal.Clone();
                 IBMedia.Image = _imagenActual;
 
-                DetectFacesInImage(_imagenOriginal);
+                PerformDetectionOnImage(_imagenOriginal);
             }
             catch (Exception ex)
             {
@@ -81,162 +403,40 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void BtnFoto_Click(object sender, EventArgs e)
-        {
-            using OpenFileDialog ofd = new();
-            ofd.Title = "Selecciona una imagen";
-            ofd.Filter = "Image Files | *.jpg;*.jpeg;*.png;*.bmp";
-            ofd.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-
-            if (ofd.ShowDialog() == DialogResult.OK)
-            {
-                CargarImagenDesdeRuta(ofd.FileName);
-            }
-        }
-
-        private void BtnCerrar_Click(object sender, EventArgs e)
-        {
-            this.Close();
-        }
-
-        private void FrmReconoce2_FormClosing(object sender, FormClosingEventArgs e)
-        {
-            StopWebCam();
-            StopVideoPlayback();
-            ClearImageBoxes();
-            ClearDetectedFaces();
-
-            _imagenOriginal?.Dispose();
-            _imagenActual?.Dispose();
-        }
-
-        private void ClearImageBoxes()
-        {
-            lock (_imgLock)
-            {
-                try
-                {
-                    if (IBMedia.Image is Mat matMedia)
-                    {
-                        matMedia.Dispose();
-                    }
-                    IBMedia.Image = null;
-
-                    if (IBRostro != null && IBRostro.Image is Mat matFace)
-                    {
-                        matFace.Dispose();
-                    }
-                    if (IBRostro != null)
-                    {
-                        IBRostro.Image = null;
-                    }
-                }
-                catch { }
-            }
-        }
-
-        private void ClearDetectedFaces()
-        {
-            lock (_facesLock)
-            {
-                foreach (var face in _detectedFaces)
-                {
-                    face?.Dispose();
-                }
-                _detectedFaces.Clear();
-                _currentFaceIndex = 0;
-            }
-
-            UpdateFaceNavigationUI();
-        }
-
-        private static string GetCascadePath(string fileName)
-        {
-            string[] possiblePaths =
-            [
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName),
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", fileName),
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "data", fileName),
-            ];
-
-            foreach (var path in possiblePaths)
-            {
-                string fullPath = Path.GetFullPath(path);
-                if (File.Exists(fullPath))
-                {
-                    return fullPath;
-                }
-            }
-
-            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", fileName);
-        }
-
-        private bool EnsureFaceCascadeLoaded()
-        {
-            if (_faceCascade != null && _eyeCascade != null) return true;
-
-            string facePath = GetCascadePath("haarcascade_frontalface_alt.xml");
-            string eyePath = GetCascadePath("haarcascade_eye.xml");
-
-            if (!File.Exists(facePath))
-            {
-                MessageBox.Show($"Archivo no encontrado: {facePath}\n\nPor favor, descarga haarcascade_frontalface_alt.xml desde:\nhttps://github.com/opencv/opencv/tree/master/data/haarcascades\ny colócalo en la carpeta 'data' del proyecto.",
-                    "Error de configuración", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
-            }
-
-            if (!File.Exists(eyePath))
-            {
-                MessageBox.Show($"Archivo no encontrado: {eyePath}\n\nPor favor, descarga haarcascade_eye.xml desde:\nhttps://github.com/opencv/opencv/tree/master/data/haarcascades\ny colócalo en la carpeta 'data' del proyecto.",
-                    "Error de configuración", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
-            }
-
-            try
-            {
-                _faceCascade ??= new CascadeClassifier(facePath);
-                _eyeCascade ??= new CascadeClassifier(eyePath);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Error al inicializar clasificadores: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return false;
-            }
-        }
-
-        private void DetectFacesInImage(Mat image)
+        private void PerformDetectionOnImage(Mat image)
         {
             if (image == null || image.IsEmpty) return;
 
             try
             {
-                if (!EnsureFaceCascadeLoaded()) return;
+                RecognitionMode mode;
+                lock (_paramsLock)
+                {
+                    mode = _recognitionMode;
+                }
 
-                using Mat gray = new();
-                CvInvoke.CvtColor(image, gray, ColorConversion.Bgr2Gray);
-                CvInvoke.EqualizeHist(gray, gray);
+                if (!LoadDetectors(mode)) return;
 
-                Rectangle[] faces = _faceCascade!.DetectMultiScale(gray, 1.1, 6, new Size(60, 60));
+                Rectangle[] detections = DetectObjects(image, mode);
+                if (detections.Length == 0)
+                {
+                    MessageBox.Show($"No se detectaron {GetModeName(mode)} en la imagen.", "Información", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    ClearDetectedFaces();
+                    UpdateFaceNavigationUI();
+                    return;
+                }
 
                 lock (_facesLock)
                 {
-                    _detectedFaces.Clear();
+                    foreach (var rect in detections)
+                    {
+                        if (IsRectValid(image, rect))
+                        {
+                            using Mat roi = new(image, rect);
+                            _detectedFaces.Add(roi.Clone());
+                        }
+                    }
                     _currentFaceIndex = 0;
-
-                    if (faces.Length == 0)
-                    {
-                        MessageBox.Show("No se detectaron rostros en la imagen.", "Información", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        UpdateFaceNavigationUI();
-                        return;
-                    }
-
-                    foreach (var faceRect in faces)
-                    {
-                        using Mat faceRoi = new(image, faceRect);
-                        Mat faceCopy = faceRoi.Clone();
-                        _detectedFaces.Add(faceCopy);
-                    }
                 }
 
                 UpdateFaceNavigationUI();
@@ -244,179 +444,42 @@ namespace Vision_Por_Computadora_EMGU
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error al detectar rostros: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Error al detectar: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
-        private void DisplayCurrentFace()
+        private void ProcessWebCam()
         {
-            lock (_facesLock)
+            while (_running && _captureVideo != null)
             {
-                if (_detectedFaces.Count == 0) return;
+                while (_isPaused && _running)
+                {
+                    Thread.Sleep(100);
+                }
 
                 try
                 {
-                    Mat? clonedFace = _detectedFaces[_currentFaceIndex].Clone();
-
-                    if (IBRostro != null && IBRostro.IsHandleCreated)
+                    using Mat frame = _captureVideo.QueryFrame();
+                    if (frame == null || frame.IsEmpty)
                     {
-                        IBRostro.BeginInvoke((MethodInvoker)delegate
-                        {
-                            lock (_imgLock)
-                            {
-                                if (IBRostro.Image is Mat oldMat)
-                                {
-                                    oldMat.Dispose();
-                                }
-                                IBRostro.Image = clonedFace;
-                            }
-                        });
+                        Thread.Sleep(10);
+                        continue;
                     }
-                    else
+
+                    RecognitionMode mode;
+                    lock (_paramsLock)
                     {
-                        clonedFace?.Dispose();
+                        mode = _recognitionMode;
                     }
-                }
-                catch { }
-            }
-        }
 
-        private void UpdateFaceNavigationUI()
-        {
-            if (!IsHandleCreated) return;
-
-            int faceCount = 0;
-            int currentIndex = 0;
-
-            lock (_facesLock)
-            {
-                faceCount = _detectedFaces.Count;
-                currentIndex = _currentFaceIndex;
-            }
-
-            if (InvokeRequired)
-            {
-                BeginInvoke((MethodInvoker)delegate
-                {
-                    UpdateNavigationButtons(faceCount, currentIndex);
-                });
-            }
-            else
-            {
-                UpdateNavigationButtons(faceCount, currentIndex);
-            }
-        }
-
-        private void UpdateNavigationButtons(int faceCount, int currentIndex)
-        {
-            if (BtnLeft != null)
-            {
-                BtnLeft.Enabled = currentIndex > 0;
-            }
-            if (BtnRight != null)
-            {
-                BtnRight.Enabled = currentIndex < faceCount - 1;
-            }
-        }
-
-        private void BtnLeft_Click(object sender, EventArgs e)
-        {
-            _lastNavigationTime = DateTime.Now;
-            lock (_facesLock)
-            {
-                if (_currentFaceIndex > 0)
-                {
-                    _currentFaceIndex--;
-                }
-            }
-
-            DisplayCurrentFace();
-            UpdateFaceNavigationUI();
-        }
-
-        private void BtnRight_Click(object sender, EventArgs e)
-        {
-            _lastNavigationTime = DateTime.Now;
-            lock (_facesLock)
-            {
-                if (_currentFaceIndex < _detectedFaces.Count - 1)
-                {
-                    _currentFaceIndex++;
-                }
-            }
-
-            DisplayCurrentFace();
-            UpdateFaceNavigationUI();
-        }
-
-        private void DisplayWebCam()
-        {
-            ConvolutionKernelF kernelSharpen = new(new float[,]
-            {
-                { 0f, -1f,  0f },
-                { -1f, 5f, -1f },
-                { 0f, -1f,  0f }
-            });
-
-            while (_running && captureVideo != null)
-            {
-                try
-                {
-                    using (Mat frame = captureVideo.QueryFrame())
+                    Mat displayMat = frame.Clone();
+                    if (IBMedia != null && IBMedia.Size.Width > 0 && IBMedia.Size.Height > 0)
                     {
-                        if (frame == null || frame.IsEmpty)
-                        {
-                            Thread.Sleep(10);
-                            continue;
-                        }
-
-                        int b; double c; double n; bool flipH; bool flipV; bool detectFaces;
-                        lock (_paramsLock)
-                        {
-                            b = _brightness;
-                            c = _contrast;
-                            n = _sharpness;
-                            flipH = _flipHorizontal;
-                            flipV = _flipVertical;
-                            detectFaces = _faceRecognitionEnabled;
-                        }
-
-                        using Mat adjusted = new();
-                        using Mat flipped = new();
-                        using Mat resized = new();
-                        frame.ConvertTo(adjusted, frame.Depth, c, b);
-                        Mat flipTarget = adjusted;
-
-                        int passes = (int)Math.Round(n * 3.0);
-                        for (int i = 0; i < passes; i++)
-                            CvInvoke.Filter2D(flipTarget, flipTarget, kernelSharpen, new Point(-1, -1));
-
-                        CvInvoke.Resize(flipTarget, resized, IBMedia.Size);
-
-                        if (detectFaces && _faceCascade != null && _eyeCascade != null)
-                        {
-                            DetectAndDrawFaces(resized);
-                        }
-
-                        Mat displayMat = resized.Clone();
-
-                        if (IBMedia.IsHandleCreated)
-                        {
-                            IBMedia.BeginInvoke((MethodInvoker)delegate
-                            {
-                                lock (_imgLock)
-                                {
-                                    var old = IBMedia.Image;
-                                    IBMedia.Image = displayMat;
-                                    if (old != null && old is Mat oldMat) oldMat.Dispose();
-                                }
-                            });
-                        }
-                        else
-                        {
-                            displayMat?.Dispose();
-                        }
+                        CvInvoke.Resize(displayMat, displayMat, IBMedia.Size);
                     }
+
+                    DrawDetections(displayMat, mode);
+                    ShowFrameOnMedia(displayMat);
 
                     Thread.Sleep(30);
                 }
@@ -427,9 +490,112 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void DetectAndDrawFaces(Mat image)
+        private void ProcessVideoFile()
         {
-            if (_faceCascade == null) return;
+            while (_videoPlaybackRunning && _videoCapture != null && _videoCapture.IsOpened)
+            {
+                while (_isPaused && _videoPlaybackRunning)
+                {
+                    Thread.Sleep(100);
+                }
+
+                try
+                {
+                    using Mat frame = _videoCapture.QueryFrame();
+                    if (frame == null || frame.IsEmpty)
+                    {
+                        break;
+                    }
+
+                    RecognitionMode mode;
+                    lock (_paramsLock)
+                    {
+                        mode = _recognitionMode;
+                    }
+
+                    Mat displayMat = frame.Clone();
+                    if (IBMedia != null && IBMedia.Size.Width > 0 && IBMedia.Size.Height > 0)
+                    {
+                        CvInvoke.Resize(displayMat, displayMat, IBMedia.Size);
+                    }
+
+                    DrawDetections(displayMat, mode);
+                    ShowFrameOnMedia(displayMat);
+
+                    Thread.Sleep(30);
+                }
+                catch
+                {
+                    Thread.Sleep(50);
+                }
+            }
+
+            StopVideoPlayback();
+        }
+
+        private void DrawDetections(Mat image, RecognitionMode mode)
+        {
+            if (image == null || image.IsEmpty) return;
+
+            try
+            {
+                Rectangle[] detections = DetectObjects(image, mode);
+
+                lock (_facesLock)
+                {
+                    foreach (var face in _detectedFaces)
+                    {
+                        face?.Dispose();
+                    }
+                    _detectedFaces.Clear();
+                    _currentFaceIndex = 0;
+
+                    foreach (var rect in detections)
+                    {
+                        if (IsRectValid(image, rect))
+                        {
+                            using Mat roi = new(image, rect);
+                            _detectedFaces.Add(roi.Clone());
+                        }
+                    }
+                }
+
+                MCvScalar color = GetColorForMode(mode);
+
+                foreach (var rect in detections)
+                {
+                    if (IsRectValid(image, rect))
+                    {
+                        CvInvoke.Rectangle(image, rect, color, 2);
+
+                        if (mode == RecognitionMode.Personas && _eyeDetector != null)
+                        {
+                            try
+                            {
+                                using Mat faceRoi = new(image, rect);
+                                using Mat grayFace = new();
+                                CvInvoke.CvtColor(faceRoi, grayFace, ColorConversion.Bgr2Gray);
+                                var eyes = _eyeDetector.DetectMultiScale(grayFace, 1.1, 4, new Size(15, 15));
+                                foreach (var eye in eyes)
+                                {
+                                    Rectangle eyeRect = new(rect.X + eye.X, rect.Y + eye.Y, eye.Width, eye.Height);
+                                    CvInvoke.Rectangle(image, eyeRect, new MCvScalar(255, 0, 0), 2);
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
+                UpdateFaceNavigationUI();
+                DisplayCurrentFace();
+            }
+            catch { }
+        }
+
+        private Rectangle[] DetectObjects(Mat image, RecognitionMode mode)
+        {
+            if (_faceDetector == null) return Array.Empty<Rectangle>();
 
             try
             {
@@ -437,212 +603,393 @@ namespace Vision_Por_Computadora_EMGU
                 CvInvoke.CvtColor(image, gray, ColorConversion.Bgr2Gray);
                 CvInvoke.EqualizeHist(gray, gray);
 
-                Rectangle[] faces = _faceCascade.DetectMultiScale(gray, 1.1, 6, new Size(60, 60));
+                return _faceDetector.DetectMultiScale(gray, 1.1, 4, new Size(30, 30));
+            }
+            catch
+            {
+                return Array.Empty<Rectangle>();
+            }
+        }
 
-                bool userIsNavigating = (DateTime.Now - _lastNavigationTime).TotalSeconds < 5.0;
-                bool shouldUpdateList = !userIsNavigating && (DateTime.Now - _lastFaceUpdate).TotalMilliseconds > 1000;
+        private bool LoadDetectors(RecognitionMode mode)
+        {
+            try
+            {
+                ResetDetectors();
 
-                List<Mat> newFaces = new();
-                if (shouldUpdateList)
+                string facePath = mode switch
                 {
-                    _lastFaceUpdate = DateTime.Now;
-                    foreach (var faceRect in faces)
+                    RecognitionMode.Personas => FindCascadeFile("haarcascade_frontalface_alt.xml"),
+                    RecognitionMode.Gatos => FindCascadeFile("haarcascade_frontalcatface_extended.xml") ?? FindCascadeFile("haarcascade_frontalcatface.xml"),
+                    RecognitionMode.Carros => FindCascadeFile("cars.xml") ?? FindCascadeFile("haarcascade_licence_plate_rus_16stages.xml"),
+                    _ => null
+                };
+
+                if (string.IsNullOrEmpty(facePath) || !File.Exists(facePath))
+                {
+                    MessageBox.Show($"No se encontró clasificador para {GetModeName(mode)}.", "Error de configuración", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+
+                _faceDetector = new CascadeClassifier(facePath);
+                if (_faceDetector == null)
+                {
+                    MessageBox.Show($"No se pudo cargar el clasificador para {GetModeName(mode)}.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    _faceDetector = null;
+                    return false;
+                }
+
+                if (mode == RecognitionMode.Personas)
+                {
+                    string eyePath = FindCascadeFile("haarcascade_eye.xml");
+                    if (!string.IsNullOrEmpty(eyePath) && File.Exists(eyePath))
                     {
-                        using Mat faceRoi = new(image, faceRect);
-                        newFaces.Add(faceRoi.Clone());
+                        _eyeDetector = new CascadeClassifier(eyePath);
+                        if (_eyeDetector == null)
+                        {
+                            _eyeDetector = null;
+                        }
                     }
                 }
 
-                // Siempre dibujar los cuadros de las caras y ojos en el video
-                foreach (var faceRect in faces)
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error al cargar detectores: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+        }
+
+        private string? FindCascadeFile(string fileName)
+        {
+            string[] paths =
+            {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", fileName),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "data", fileName),
+            };
+
+            foreach (string path in paths)
+            {
+                string fullPath = Path.GetFullPath(path);
+                if (File.Exists(fullPath))
                 {
-                    CvInvoke.Rectangle(image, faceRect, new MCvScalar(255, 0, 0), 2);
-
-                    if (_eyeCascade != null)
-                    {
-                        using Mat faceRoi = new(gray, faceRect);
-                        Rectangle[] eyes = _eyeCascade.DetectMultiScale(faceRoi, 1.1, 8, new Size(18, 18));
-                        foreach (var eyeRect in eyes)
-                        {
-                            Rectangle adjustedEyeRect = new(
-                                faceRect.X + eyeRect.X,
-                                faceRect.Y + eyeRect.Y,
-                                eyeRect.Width,
-                                eyeRect.Height);
-                            CvInvoke.Rectangle(image, adjustedEyeRect, new MCvScalar(0, 255, 0), 2);
-                        }
-                    }
-                }
-
-                // Solo actualizar la lista visible de caras extraídas si ha pasado el tiempo adecuado
-                if (shouldUpdateList)
-                {
-                    lock (_facesLock)
-                    {
-                        foreach (var f in _detectedFaces)
-                        {
-                            f?.Dispose();
-                        }
-                        _detectedFaces.Clear();
-                        _detectedFaces.AddRange(newFaces);
-
-                        if (_currentFaceIndex >= _detectedFaces.Count)
-                        {
-                            _currentFaceIndex = Math.Max(0, _detectedFaces.Count - 1);
-                        }
-                    }
-
-                    if (_detectedFaces.Count > 0)
-                    {
-                        DisplayCurrentFace();
-                    }
-                    else
-                    {
-                        if (IBRostro != null && IBRostro.IsHandleCreated)
-                        {
-                            IBRostro.BeginInvoke((MethodInvoker)delegate
-                            {
-                                lock (_imgLock)
-                                {
-                                    if (IBRostro.Image is Mat oldMat)
-                                    {
-                                        oldMat.Dispose();
-                                    }
-                                    IBRostro.Image = null;
-                                }
-                            });
-                        }
-                    }
-
-                    UpdateFaceNavigationUI();
+                    return fullPath;
                 }
             }
-            catch { }
+
+            return null;
+        }
+
+        private static MCvScalar GetColorForMode(RecognitionMode mode)
+        {
+            return mode switch
+            {
+                RecognitionMode.Personas => new MCvScalar(0, 255, 0),
+                RecognitionMode.Gatos => new MCvScalar(255, 165, 0),
+                RecognitionMode.Carros => new MCvScalar(0, 0, 255),
+                _ => new MCvScalar(255, 255, 255)
+            };
+        }
+
+        private static string GetModeName(RecognitionMode mode)
+        {
+            return mode switch
+            {
+                RecognitionMode.Personas => "personas",
+                RecognitionMode.Carros => "carros",
+                _ => "gatos"
+            };
+        }
+
+        private static bool IsRectValid(Mat image, Rectangle rect)
+        {
+            return rect.Width > 0 && rect.Height > 0 && rect.X >= 0 && rect.Y >= 0 &&
+                   rect.Right <= image.Width && rect.Bottom <= image.Height;
+        }
+
+        private void ResetDetectors()
+        {
+            _faceDetector?.Dispose();
+            _eyeDetector?.Dispose();
+            _faceDetector = null;
+            _eyeDetector = null;
+        }
+
+        private void ClearImageBoxes()
+        {
+            lock (_imgLock)
+            {
+                if (IBMedia?.Image is Mat matMedia)
+                {
+                    matMedia.Dispose();
+                }
+                if (IBMedia != null)
+                {
+                    IBMedia.Image = null;
+                }
+
+                if (IBRostro?.Image is Mat matFace)
+                {
+                    matFace.Dispose();
+                }
+                if (IBRostro != null)
+                {
+                    IBRostro.Image = null;
+                }
+
+                if (IBAlmacenada?.Image is Mat matStored)
+                {
+                    matStored.Dispose();
+                }
+                if (IBAlmacenada != null)
+                {
+                    IBAlmacenada.Image = null;
+                }
+            }
+        }
+
+        private void ClearDetectedFaces()
+        {
+            lock (_facesLock)
+            {
+                foreach (Mat face in _detectedFaces)
+                {
+                    face?.Dispose();
+                }
+                _detectedFaces.Clear();
+                _currentFaceIndex = 0;
+            }
+
+            UpdateFaceNavigationUI();
+        }
+
+        private void LoadRostrosGrid()
+        {
+            try
+            {
+                using MySqlConnection connection = new(ConnectionString);
+                using MySqlDataAdapter adapter = new("SELECT IdRostro AS Id, NombreRostro AS Nombre, HoraRostro AS Hora, FechaRostro AS Fecha FROM Rostros ORDER BY IdRostro DESC", connection);
+                DataTable table = new();
+                adapter.Fill(table);
+                dataGridView1.AutoGenerateColumns = true;
+                dataGridView1.DataSource = table;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error al cargar los rostros: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private static byte[]? GetImageBytesFromImageBox(Emgu.CV.UI.ImageBox imageBox)
+        {
+            if (imageBox == null || imageBox.Image is not Mat mat || mat.IsEmpty)
+            {
+                return null;
+            }
+
+            using VectorOfByte buffer = new();
+            CvInvoke.Imencode(".png", mat, buffer);
+            return buffer.ToArray();
+        }
+
+        private void LoadStoredImageIntoAlmacenada(int idRostro)
+        {
+            try
+            {
+                using MySqlConnection connection = new(ConnectionString);
+                using MySqlCommand command = new("SELECT ImagenRostro FROM Rostros WHERE IdRostro = @Id", connection);
+                command.Parameters.Add("@Id", MySqlDbType.Int32).Value = idRostro;
+                connection.Open();
+                object? result = command.ExecuteScalar();
+                if (result == null || result == DBNull.Value)
+                {
+                    MessageBox.Show("No se encontró la imagen almacenada.", "Información", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                byte[] imageBytes = (byte[])result;
+                Mat imageMat = new();
+                CvInvoke.Imdecode(imageBytes, ImreadModes.AnyColor, imageMat);
+                if (imageMat.IsEmpty)
+                {
+                    imageMat.Dispose();
+                    MessageBox.Show("No se pudo convertir la imagen almacenada.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                lock (_imgLock)
+                {
+                    if (IBAlmacenada?.Image is Mat oldMat)
+                    {
+                        oldMat.Dispose();
+                    }
+                    if (IBAlmacenada != null)
+                    {
+                        IBAlmacenada.Image = imageMat;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error al cargar la imagen almacenada: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void DisplayCurrentFace()
+        {
+            Mat? clonedFace = null;
+
+            lock (_facesLock)
+            {
+                if (_detectedFaces.Count == 0) return;
+                if (_currentFaceIndex < 0 || _currentFaceIndex >= _detectedFaces.Count)
+                {
+                    _currentFaceIndex = 0;
+                }
+                clonedFace = _detectedFaces[_currentFaceIndex].Clone();
+            }
+
+            if (IBRostro != null && IBRostro.IsHandleCreated)
+            {
+                IBRostro.BeginInvoke((MethodInvoker)delegate
+                {
+                    lock (_imgLock)
+                    {
+                        if (IBRostro.Image is Mat oldMat)
+                        {
+                            oldMat.Dispose();
+                        }
+                        IBRostro.Image = clonedFace;
+                    }
+                });
+            }
+            else
+            {
+                clonedFace?.Dispose();
+            }
+        }
+
+        private void UpdateFaceNavigationUI()
+        {
+            if (!IsHandleCreated) return;
+
+            int faceCount;
+            int currentIndex;
+            lock (_facesLock)
+            {
+                faceCount = _detectedFaces.Count;
+                currentIndex = _currentFaceIndex;
+            }
+
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    UpdateNavigationControls(faceCount, currentIndex);
+                });
+            }
+            else
+            {
+                UpdateNavigationControls(faceCount, currentIndex);
+            }
+        }
+
+        private void UpdateNavigationControls(int faceCount, int currentIndex)
+        {
+            if (BtnLeft != null)
+            {
+                BtnLeft.Enabled = faceCount > 0 && currentIndex > 0;
+            }
+            if (BtnRight != null)
+            {
+                BtnRight.Enabled = faceCount > 0 && currentIndex < faceCount - 1;
+            }
+            if (lblcount != null)
+            {
+                lblcount.Text = faceCount > 0 ? $"{currentIndex + 1}/{faceCount}" : "0/0";
+            }
+        }
+
+        private void ShowFrameOnMedia(Mat displayMat)
+        {
+            if (displayMat == null || displayMat.IsEmpty) return;
+
+            if (IBMedia != null && IBMedia.IsHandleCreated)
+            {
+                Mat frameToShow = displayMat.Clone();
+                IBMedia.BeginInvoke((MethodInvoker)delegate
+                {
+                    lock (_imgLock)
+                    {
+                        if (IBMedia.Image is Mat old)
+                        {
+                            old.Dispose();
+                        }
+                        IBMedia.Image = frameToShow;
+                    }
+                });
+            }
         }
 
         private void StopWebCam()
         {
             _running = false;
+            _isPaused = false;
 
-            if (captureThread != null)
+            if (_captureThread != null)
             {
-                try { captureThread.Join(500); }
-                catch { }
-                captureThread = null;
+                try { _captureThread.Join(500); } catch { }
+                _captureThread = null;
             }
 
-            if (captureVideo != null)
+            if (_captureVideo != null)
             {
-                try { captureVideo.Dispose(); }
-                catch { }
-                captureVideo = null;
+                try { _captureVideo.Dispose(); } catch { }
+                _captureVideo = null;
             }
-        }
 
-        private void frmVideoImagen_Load(object sender, EventArgs e)
-        {
+            SetPauseButtonState(false, "Pausar");
         }
 
         private void StopVideoPlayback()
         {
             _videoPlaybackRunning = false;
+            _isPaused = false;
 
             if (_videoThread != null)
             {
-                try { _videoThread.Join(500); }
-                catch { }
+                try { _videoThread.Join(500); } catch { }
                 _videoThread = null;
             }
 
             if (_videoCapture != null)
             {
-                try { _videoCapture.Dispose(); }
-                catch { }
+                try { _videoCapture.Dispose(); } catch { }
                 _videoCapture = null;
             }
+
+            SetPauseButtonState(false, "Pausar");
         }
 
-        private void DisplayWebCam2()
+        private void SetPauseButtonState(bool enabled, string text)
         {
-            while (_videoPlaybackRunning && _videoCapture != null && _videoCapture.IsOpened)
+            if (BtnPausa == null) return;
+
+            if (InvokeRequired)
             {
-                try
+                BeginInvoke((MethodInvoker)delegate
                 {
-                    using (Mat frame = _videoCapture.QueryFrame())
-                    {
-                        if (frame == null || frame.IsEmpty)
-                        {
-                            break;
-                        }
-
-                        using (Mat resized = new())
-                        {
-                            CvInvoke.Resize(frame, resized, IBMedia.Size);
-
-                            if (_faceCascade != null && _eyeCascade != null)
-                            {
-                                DetectAndDrawFaces(resized);
-                            }
-
-                            Mat displayMat = resized.Clone();
-
-                            if (IBMedia.IsHandleCreated)
-                            {
-                                IBMedia.BeginInvoke((MethodInvoker)delegate
-                                {
-                                    lock (_imgLock)
-                                    {
-                                        var old = IBMedia.Image;
-                                        IBMedia.Image = displayMat;
-                                        if (old != null && old is Mat oldMat) oldMat.Dispose();
-                                    }
-                                });
-                            }
-                            else
-                            {
-                                displayMat?.Dispose();
-                            }
-                        }
-                    }
-
-                    Thread.Sleep(25);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"Error durante la reproducción: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    break;
-                }
+                    BtnPausa.Enabled = enabled;
+                    BtnPausa.Text = text;
+                });
             }
-
-            StopVideoPlayback();
-        }
-
-        private void BtnVideo_Click(object sender, EventArgs e)
-        {
-            if (_running) return;
-
-            StopVideoPlayback();
-            ClearImageBoxes();
-            ClearDetectedFaces();
-
-            if (!EnsureFaceCascadeLoaded()) return;
-
-            captureVideo = new VideoCapture();
-            if (!captureVideo.IsOpened)
+            else
             {
-                MessageBox.Show("No se pudo abrir la cámara.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                captureVideo?.Dispose();
-                captureVideo = null;
-                return;
+                BtnPausa.Enabled = enabled;
+                BtnPausa.Text = text;
             }
-
-            _running = true;
-            _faceRecognitionEnabled = true;
-            captureThread = new Thread(DisplayWebCam)
-            {
-                IsBackground = true
-            };
-            captureThread.Start();
         }
     }
 }
