@@ -7,6 +7,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!--
+      La interfaz se construye por código (layout code-first) y no se edita con el
+      diseñador de WinForms; por eso no se exige la serialización de propiedades
+      personalizadas de los controles del tema (analizador WFO1000).
+    -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

@@ -22,6 +22,65 @@ Prácticas donde se manipulan las propiedades de imágenes (cambio de modelo de 
 
 > La solución usa el formato `.slnx` (nuevo formato de solución de Visual Studio 2026). No requiere conversión.
 
+## Interfaz
+
+La aplicación usa un sistema de diseño propio, sin dependencias externas, con la paleta **#CFF0EA · #88C9C4 · #3E9B94 · #20666B · #0C3B45**.
+
+| Token | Color | Uso |
+| --- | --- | --- |
+| Menta claro | `#CFF0EA` | Fondos destacados, píldoras, selección de tablas |
+| Menta | `#88C9C4` | Bordes fuertes, botones secundarios al pasar el mouse |
+| Verde azulado | `#3E9B94` | Acción principal, foco, botones activos |
+| Verde azulado oscuro | `#20666B` | Acción presionada, texto sobre menta |
+| Verde azulado profundo | `#0C3B45` | Texto principal, barra lateral, fondo de las imágenes |
+
+### Sistema de diseño (`UI/`)
+
+| Archivo | Contenido |
+| --- | --- |
+| `UI/Theme.cs` | Tokens de color, tipografías, radios y espaciados |
+| `UI/Icons.cs` | Glifos de `Segoe MDL2 Assets` |
+| `UI/Ui.cs` | Rectángulos redondeados, etiquetas, marcos de imagen, estilo de `DataGridView` y radios segmentados |
+| `UI/UiPage.cs` | Página base: cabecera con botón **Menú**, título, subtítulo y área de contenido |
+| `UI/Controls/UiButton.cs` | Botón redondeado con estados normal/hover/presionado/enfocado/deshabilitado |
+| `UI/Controls/UiTextBox.cs` | Campo redondeado con placeholder nativo |
+| `UI/Controls/UiCard.cs` | Tarjeta de superficie |
+| `UI/Controls/UiBadge.cs` | Píldora de estado o contador |
+| `UI/Controls/UiCheckBox.cs` | Casilla dibujada por la aplicación |
+| `UI/Controls/UiSlider.cs` | Deslizador horizontal |
+
+La interfaz se construye **por código** (`ConstruirInterfaz()` en cada formulario). Los archivos `*.Designer.cs` solo definen tamaño, título y eventos del formulario; por eso el diseñador visual de Visual Studio mostrará una página vacía. Es intencional: el playbook de rediseño desaconseja mezclar layout escrito a mano con el diseñador.
+
+### Flujo de navegación
+
+- `FrmMenu` es el panel principal: barra lateral con los módulos, tarjeta de bienvenida y cuatro tarjetas de acceso.
+- Al abrir un módulo, el menú **se oculta**; al cerrar la página, el menú **vuelve a mostrarse**.
+- No se permite abrir dos veces el mismo módulo: si ya está abierto, se activa la ventana existente.
+- Todas las páginas internas comparten la cabecera con el botón **Menú** y cierran con `Esc`.
+- Se eliminó el botón **Video/Imagen** del menú anterior, que no tenía ninguna acción asociada.
+
+### Pantallas
+
+| Pantalla | Flujo principal |
+| --- | --- |
+| [Panel principal](docs/capturas/panel.png) | Elige el módulo desde la barra lateral o desde las tarjetas |
+| [Transformación de imágenes](docs/capturas/imagenes.png) | Cargar imagen → aplicar Grises/HSV/YCrCb → volver a BGR → detectar rostros y ojos → navegar por la carpeta `C:\FOTOS` |
+| [Reconocimiento por video](docs/capturas/video.png) | Activar webcam o abrir video → elegir Color/Grises → ajustar brillo, contraste y nitidez → voltear → detectar rostros |
+| [Reconocimiento de rostros](docs/capturas/reconocimiento.png) | Elegir modo Personas/Gatos/Carros → cargar foto, webcam o video → pausar → revisar rostros detectados → guardar en MySQL → enviar por correo |
+| [Examen 1er parcial](docs/capturas/examen.png) | Cargar imagen → mostrar la conversión → convertir a escala de grises |
+
+![Panel principal](docs/capturas/panel.png)
+
+### Orden de tabulación
+
+El orden sigue el flujo visual de cada pantalla y los campos de solo lectura se omiten:
+
+- **Panel:** barra lateral (Imágenes → Video → Reconocimiento → Examen) y luego las tarjetas.
+- **Imágenes:** ruta → Cargar imagen → Grises → HSV → YCrCb → Volver a BGR → Detectar rostros → Anterior → Siguiente → Cerrar.
+- **Video:** Activar webcam → Abrir video → Color/Grises → Brillo → Contraste → Nitidez → Voltear → Detectar → Cerrar.
+- **Reconocimiento:** Personas/Gatos/Carros → Cargar foto → Webcam → Video → Pausar → Anterior/Siguiente → tabla de registros → Nombre → Correo → Guardar → Enviar → Cerrar. Fecha y hora no reciben el foco.
+- **Examen:** Mostrar imagen → Cargar → Convertir → Cerrar.
+
 ## Configuración (credenciales)
 
 Las credenciales **no** están en el código fuente. Se leen de archivos de configuración con esta precedencia (de menor a mayor prioridad):
@@ -56,18 +115,19 @@ Vision_Por_Computadora_EMGU.slnx          Solución (formato .slnx)
 Vision_Por_Computadora_EMGU/
   Vision_Por_Computadora_EMGU.csproj      Proyecto WinForms (net10.0-windows)
   Program.cs                              Punto de entrada
-  FrmMenu.cs                              Menú principal
-  FrmImagen.cs                            Transformaciones de color y detección de rostros/ojos en imágenes
-  FrmVideo.cs                             Webcam / video con detección en vivo
-  FrmReconoce2.cs                         Reconocimiento por modos + MySQL + envío por correo
+  FrmMenu.cs                              Panel principal (barra lateral + tarjetas)
+  FrmImagen.cs                            Transformaciones de color y detección en imágenes
+  FrmVideo.cs                             Webcam / video con ajustes y detección en vivo
+  FrmReconoce2.cs                         Reconocimiento por modos + MySQL + correo
   FrmExamen1.cs                           Práctica de examen
-  Estilos.cs                              Tema visual (botones, labels, ImageBox, GroupBox)
-  AppConfig.cs                            Lectura de appsettings.json / appsettings.local.json / variables VPC_*
+  AppConfig.cs                            Lectura de appsettings.json / appsettings.local.json / VPC_*
   EmailService.cs                         Envío de imágenes por SMTP (Gmail)
   YoloDetector.cs                         Detección de objetos con YOLO (OpenCV DNN)
   appsettings.json                        Configuración por defecto (versionada, sin credenciales)
   appsettings.local.json                  Credenciales locales (ignorado por git)
+  UI/                                     Sistema de diseño (tema, iconos, controles)
   data/                                   Clasificadores Haar en cascada (.xml)
+docs/capturas/                            Capturas de la interfaz rediseñada
 ```
 
 ## Clasificadores incluidos (`data/`)
@@ -103,5 +163,5 @@ Sin configuración de MySQL el formulario abre igual; solo las acciones de guard
 ## Pendientes recomendados
 
 - `YoloDetector` está implementado pero no se usa todavía: requiere los archivos `.weights`/`.cfg`/`.names` del modelo.
-- Sustituir los `MessageBox` de error de base de datos por un aviso no bloqueante en la UI.
-- Los emojis de algunos botones se dibujan como cuadros con la fuente actual; usar `Segoe UI Emoji` o quitarlos.
+- Sustituir los `MessageBox` de error de base de datos por un aviso no bloqueante dentro de la propia página.
+- Revisar la interfaz a 125 % y 150 % de escala de Windows.

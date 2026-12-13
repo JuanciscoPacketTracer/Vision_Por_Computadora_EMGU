@@ -1,4 +1,4 @@
-﻿using Emgu.CV;
+using Emgu.CV;
 using Emgu.CV.CvEnum;
 using System;
 using System.Collections.Generic;
@@ -8,10 +8,12 @@ using System.Drawing;
 using System.IO;
 using System.Text;
 using System.Windows.Forms;
+using Vision_Por_Computadora_EMGU.UI;
+using Vision_Por_Computadora_EMGU.UI.Controls;
 
 namespace Vision_Por_Computadora_EMGU
 {
-    public partial class FrmImagen : Form
+    public partial class FrmImagen : UiPage
     {
         Mat _imagenOriginal;
         Mat _imagenActual;
@@ -23,31 +25,271 @@ namespace Vision_Por_Computadora_EMGU
         readonly List<string> _imagenes = [];
         int _indiceImagenActual = -1;
 
-        private void AplicarEstilo()
-        {
-            this.BackColor = Estilos.Fondo;
-            this.StartPosition = FormStartPosition.CenterScreen;
-            Estilos.EstilizarLabel(LblInfo, esTitulo: false);
-            Estilos.EstilizarLabel(LblInfo2, esTitulo: false);
-            Estilos.EstilizarBoton(BtnCargar, "🖼️ Cargar Desde Archivo");
-            Estilos.EstilizarBoton(BtnGrises, "⬜ BGR a Grises");
-            Estilos.EstilizarBoton(BtnHSV, "⬜ BGR a HSV");
-            Estilos.EstilizarBoton(BtnYCrCb, "⬜ BGR a YCrCb");
-            Estilos.EstilizarBoton(BtnBGR, "🔁 Revertir a BGR");
-            Estilos.EstilizarBoton(BtnCerrar, "❌ Cerrar", esPeligro: true);
-            Estilos.EstilizarBoton(BtnReconocer, "👤 Reconocer Rostro");
-            Estilos.EstilizarImageBoxProcesado(IBImagen);
-            Estilos.EstilizarImageBoxProcesado(IBRostro);
-            Estilos.EstilizarTextBoxConPlaceholder(TbPath, "Ruta de la imagen...");
-            Estilos.EstilizarBoton(BtnPrev, "◀️");
-            Estilos.EstilizarBoton(BtnNext, "▶️");
-            Estilos.EstilizarLabel(LblImg, false);
-        }
+        private UiTextBox TbPath = null!;
+        private UiButton BtnCargar = null!;
+        private UiButton BtnGrises = null!;
+        private UiButton BtnHSV = null!;
+        private UiButton BtnYCrCb = null!;
+        private UiButton BtnBGR = null!;
+        private UiButton BtnReconocer = null!;
+        private UiButton BtnPrev = null!;
+        private UiButton BtnNext = null!;
+        private UiButton BtnCerrar = null!;
+        private Emgu.CV.UI.ImageBox IBImagen = null!;
+        private Emgu.CV.UI.ImageBox IBRostro = null!;
+        private Label LblInfo = null!;
+        private Label LblInfo2 = null!;
+        private UiBadge LblImg = null!;
+
         public FrmImagen()
         {
             InitializeComponent();
-            AplicarEstilo();
+            ConstruirInterfaz();
         }
+
+        private void ConstruirInterfaz()
+        {
+            SetHeader("Transformación de imágenes",
+                "Carga una imagen, cambia su modelo de color y detecta rostros y ojos");
+
+            TableLayoutPanel raiz = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 2,
+                Margin = new Padding(0)
+            };
+            raiz.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            raiz.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 320F));
+            raiz.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            raiz.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            TbPath = new UiTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                IconGlyph = Icons.Carpeta,
+                PlaceholderText = "Ruta de la imagen",
+                Margin = new Padding(0, 0, 16, 12)
+            };
+            raiz.Controls.Add(TbPath, 0, 0);
+
+            TableLayoutPanel previews = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0, 0, 16, 0)
+            };
+            previews.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            previews.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            previews.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            previews.Controls.Add(CrearTarjetaPreview("Imagen original", out IBImagen, out LblInfo), 0, 0);
+            previews.Controls.Add(CrearTarjetaPreview("Rostros y ojos detectados", out IBRostro, out LblInfo2), 1, 0);
+            raiz.Controls.Add(previews, 0, 1);
+
+            LblInfo.Text = "Carga una imagen para ver sus dimensiones";
+            LblInfo2.Text = "Sin detecciones todavía";
+
+            UiCard acciones = ConstruirPanelAcciones();
+            raiz.Controls.Add(acciones, 1, 0);
+            raiz.SetRowSpan(acciones, 2);
+
+            Content.Controls.Add(raiz);
+        }
+
+        private static UiCard CrearTarjetaPreview(string titulo, out Emgu.CV.UI.ImageBox imagen, out Label info)
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 14, 0),
+                Padding = new Padding(16, 14, 16, 12)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 3
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+
+            Label lblTitulo = new Label
+            {
+                Text = titulo,
+                Font = Theme.Seccion,
+                ForeColor = Theme.Texto,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+
+            imagen = new Emgu.CV.UI.ImageBox();
+            Panel marco = Ui.MarcoImagen(imagen);
+
+            info = new Label
+            {
+                Text = string.Empty,
+                Font = Theme.Pequena,
+                ForeColor = Theme.TextoSecundario,
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Margin = new Padding(0, 6, 0, 0)
+            };
+
+            layout.Controls.Add(lblTitulo, 0, 0);
+            layout.Controls.Add(marco, 0, 1);
+            layout.Controls.Add(info, 0, 2);
+            tarjeta.Controls.Add(layout);
+
+            return tarjeta;
+        }
+
+        private UiCard ConstruirPanelAcciones()
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0),
+                Padding = new Padding(18, 16, 18, 16)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 13
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int i = 0; i < 13; i++)
+            {
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
+
+            layout.RowStyles[11] = new RowStyle(SizeType.Percent, 100F);
+
+            Label tituloAcciones = Ui.Etiqueta("Acciones");
+            layout.Controls.Add(tituloAcciones, 0, 0);
+
+            BtnCargar = CrearBotonAccion("Cargar imagen", Icons.Carpeta, UiButtonKind.Primary);
+            BtnCargar.Click += BtnCargar_Click;
+            layout.Controls.Add(BtnCargar, 0, 1);
+
+            layout.Controls.Add(Ui.Etiqueta("Modelo de color"), 0, 2);
+
+            BtnGrises = CrearBotonAccion("Grises", string.Empty, UiButtonKind.Outline);
+            BtnGrises.Click += BtnGrises_Click;
+            layout.Controls.Add(BtnGrises, 0, 3);
+
+            BtnHSV = CrearBotonAccion("HSV", string.Empty, UiButtonKind.Outline);
+            BtnHSV.Click += BtnHSV_Click;
+            layout.Controls.Add(BtnHSV, 0, 4);
+
+            BtnYCrCb = CrearBotonAccion("YCrCb", string.Empty, UiButtonKind.Outline);
+            BtnYCrCb.Click += BtnYCrCb_Click;
+            layout.Controls.Add(BtnYCrCb, 0, 5);
+
+            BtnBGR = CrearBotonAccion("Volver a BGR", Icons.Refrescar, UiButtonKind.Ghost);
+            BtnBGR.Click += BtnBGR_Click;
+            layout.Controls.Add(BtnBGR, 0, 6);
+
+            layout.Controls.Add(Ui.Etiqueta("Detección"), 0, 7);
+
+            BtnReconocer = CrearBotonAccion("Detectar rostros", Icons.Rostro, UiButtonKind.Accent);
+            BtnReconocer.Click += BtnReconocer_Click;
+            layout.Controls.Add(BtnReconocer, 0, 8);
+
+            layout.Controls.Add(Ui.Etiqueta("Navegación"), 0, 9);
+
+            TableLayoutPanel navegacion = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 34,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0, 2, 0, 0)
+            };
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40F));
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40F));
+            navegacion.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+
+            BtnPrev = new UiButton
+            {
+                Kind = UiButtonKind.Outline,
+                IconGlyph = Icons.Izquierda,
+                Size = new Size(40, 32),
+                Margin = new Padding(0),
+                TabIndex = 0
+            };
+            BtnPrev.Click += BtnPrev_Click;
+
+            LblImg = new UiBadge
+            {
+                Text = "Sin imagen",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(6, 3, 6, 3)
+            };
+
+            BtnNext = new UiButton
+            {
+                Kind = UiButtonKind.Outline,
+                IconGlyph = Icons.Derecha,
+                Size = new Size(40, 32),
+                Margin = new Padding(0),
+                TabIndex = 1
+            };
+            BtnNext.Click += BtnNext_Click;
+
+            navegacion.Controls.Add(BtnPrev, 0, 0);
+            navegacion.Controls.Add(LblImg, 1, 0);
+            navegacion.Controls.Add(BtnNext, 2, 0);
+            layout.Controls.Add(navegacion, 0, 10);
+
+            Label informacion = new Label
+            {
+                Text = "Formatos admitidos: JPG, PNG y BMP.\nLos clasificadores se cargan desde la carpeta data\\.",
+                Font = Theme.Pequena,
+                ForeColor = Theme.TextoTenue,
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.BottomLeft,
+                Margin = new Padding(0, 8, 0, 8)
+            };
+            layout.Controls.Add(informacion, 0, 11);
+
+            BtnCerrar = CrearBotonAccion("Cerrar", Icons.Cancelar, UiButtonKind.Danger);
+            BtnCerrar.Click += BtnCerrar_Click;
+            BtnCerrar.Anchor = AnchorStyles.Bottom;
+            layout.Controls.Add(BtnCerrar, 0, 12);
+
+            tarjeta.Controls.Add(layout);
+            return tarjeta;
+        }
+
+        private static UiButton CrearBotonAccion(string texto, string icono, UiButtonKind kind)
+        {
+            return new UiButton
+            {
+                Kind = kind,
+                Text = texto,
+                IconGlyph = icono,
+                Dock = DockStyle.Top,
+                Height = 40,
+                Margin = new Padding(0, 4, 0, 0)
+            };
+        }
+
         private void MostrarInformacion()
         {
             if (_imagenActual == null) return;
@@ -79,7 +321,7 @@ namespace Vision_Por_Computadora_EMGU
 
         
 
-        private void BtnCargar_Click(object sender, EventArgs e)
+        private void BtnCargar_Click(object? sender, EventArgs e)
         {
             using OpenFileDialog ofd = new();
             ofd.Title = "Selecciona una imagen";
@@ -102,7 +344,7 @@ namespace Vision_Por_Computadora_EMGU
             CargarImagenDesdeRuta(_imagenes[_indiceImagenActual]);
         }
 
-        private void BtnGrises_Click(object sender, EventArgs e)
+        private void BtnGrises_Click(object? sender, EventArgs e)
         {
             if (_imagenOriginal == null) return;
             Mat gray = new();
@@ -111,7 +353,7 @@ namespace Vision_Por_Computadora_EMGU
             ActualizarVista();
         }
 
-        private void BtnHSV_Click(object sender, EventArgs e)
+        private void BtnHSV_Click(object? sender, EventArgs e)
         {
             if (_imagenActual == null) return;
             _imagenActual = _imagenOriginal.Clone();
@@ -121,7 +363,7 @@ namespace Vision_Por_Computadora_EMGU
             ActualizarVista();
         }
 
-        private void BtnYCrCb_Click(object sender, EventArgs e)
+        private void BtnYCrCb_Click(object? sender, EventArgs e)
         {
             if (_imagenActual == null) return;
             _imagenActual = _imagenOriginal.Clone();
@@ -131,14 +373,14 @@ namespace Vision_Por_Computadora_EMGU
             ActualizarVista();
         }
 
-        private void BtnBGR_Click(object sender, EventArgs e)
+        private void BtnBGR_Click(object? sender, EventArgs e)
         {
             if (_imagenOriginal == null) return;
             _imagenActual = _imagenOriginal.Clone();
             ActualizarVista();
         }
 
-        private void BtnCerrar_Click(object sender, EventArgs e)
+        private void BtnCerrar_Click(object? sender, EventArgs e)
         {
             var img = IBImagen.Image;
             IBImagen.Image = null;
@@ -206,7 +448,7 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void FrmImagen_Load(object sender, EventArgs e)
+        private void FrmImagen_Load(object? sender, EventArgs e)
         {
             InitializeCascadeClassifiers();
             IBRostro.Visible = false;
@@ -234,7 +476,7 @@ namespace Vision_Por_Computadora_EMGU
                 BtnNext.Enabled = false;
             }
         }
-        private void BtnReconocer_Click(object sender, EventArgs e)
+        private void BtnReconocer_Click(object? sender, EventArgs e)
         {
             if (_imagenOriginal == null)
             {
@@ -301,14 +543,14 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void BtnPrev_Click(object sender, EventArgs e)
+        private void BtnPrev_Click(object? sender, EventArgs e)
         {
             if (_imagenes.Count == 0) return;
             int nuevoIndice = _indiceImagenActual <= 0 ? _imagenes.Count - 1 : _indiceImagenActual - 1;
             CargarImagenPorIndice(nuevoIndice);
         }
 
-        private void BtnNext_Click(object sender, EventArgs e)
+        private void BtnNext_Click(object? sender, EventArgs e)
         {
             if (_imagenes.Count == 0) return;
             int nuevoIndice = _indiceImagenActual >= _imagenes.Count - 1 ? 0 : _indiceImagenActual + 1;

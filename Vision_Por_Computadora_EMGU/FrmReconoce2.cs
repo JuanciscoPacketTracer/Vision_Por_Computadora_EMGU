@@ -10,10 +10,12 @@ using System.Drawing;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
+using Vision_Por_Computadora_EMGU.UI;
+using Vision_Por_Computadora_EMGU.UI.Controls;
 
 namespace Vision_Por_Computadora_EMGU
 {
-    public partial class FrmReconoce2 : Form
+    public partial class FrmReconoce2 : UiPage
     {
         /// <summary>
         /// Cadena de conexión tomada de la configuración (appsettings.local.json o variables de entorno).
@@ -22,6 +24,12 @@ namespace Vision_Por_Computadora_EMGU
         private static string ConnectionString => AppConfig.MySql.ConnectionString;
 
         private static bool _avisoConfiguracionMostrado;
+
+        /// <summary>
+        /// Silencia los avisos modales de base de datos durante las capturas y pruebas
+        /// de interfaz. En producción siempre debe permanecer en <c>false</c>.
+        /// </summary>
+        public static bool Silencioso { get; set; }
 
         private enum RecognitionMode
         {
@@ -56,63 +64,480 @@ namespace Vision_Por_Computadora_EMGU
         private string? _selectedRostroNombre;
         private DateTime? _selectedRostroFecha;
 
+        private Emgu.CV.UI.ImageBox IBMedia = null!;
+        private Emgu.CV.UI.ImageBox IBRostro = null!;
+        private Emgu.CV.UI.ImageBox IBAlmacenada = null!;
+        private DataGridView dataGridView1 = null!;
+        private UiButton BtnFoto = null!;
+        private UiButton BtnVideo = null!;
+        private UiButton BtnArchivoVideo = null!;
+        private UiButton BtnPausa = null!;
+        private UiButton BtnLeft = null!;
+        private UiButton BtnRight = null!;
+        private UiButton BtnGuardar = null!;
+        private UiButton BtnEmail = null!;
+        private UiButton BtnCerrar = null!;
+        private RadioButton RbPersonas = null!;
+        private RadioButton RbGatos = null!;
+        private RadioButton RbCarros = null!;
+        private UiTextBox TbNombre = null!;
+        private UiTextBox TbFecha = null!;
+        private UiTextBox TbHora = null!;
+        private UiTextBox TbEmail = null!;
+        private UiBadge lblcount = null!;
+
         public FrmReconoce2()
         {
             InitializeComponent();
             _recognitionMode = RecognitionMode.Personas;
-            AplicarEstilo();
+            ConstruirInterfaz();
         }
 
-        private void AplicarEstilo()
+        private void ConstruirInterfaz()
         {
-            this.BackColor = Estilos.Fondo;
-            this.StartPosition = FormStartPosition.CenterScreen;
-            this.Font = Estilos.FuenteNormal;
+            SetHeader("Reconocimiento de rostros",
+                "Detecta personas, gatos o placas; guarda el registro y envíalo por correo");
 
-            Estilos.EstilizarBoton(BtnFoto, "🖼️ Cargar Foto");
-            Estilos.EstilizarBoton(BtnVideo, "📷 Webcam");
-            Estilos.EstilizarBoton(BtnArchivoVideo, "🎥 Video");
-            Estilos.EstilizarBoton(BtnPausa, "⏸️ Pausar");
-            Estilos.EstilizarBoton(BtnLeft, "◄ Anterior");
-            Estilos.EstilizarBoton(BtnRight, "Siguiente ►");
-            Estilos.EstilizarBoton(BtnGuardar, "💾 Guardar");
-            Estilos.EstilizarBoton(BtnEmail, "📧 Enviar Email");
-            Estilos.EstilizarBoton(BtnCerrar, "❌ Cerrar", true);
+            TableLayoutPanel raiz = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0)
+            };
+            raiz.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            raiz.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 288F));
+            raiz.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 408F));
+            raiz.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-            Estilos.EstilizarLabel(lblNombre);
-            Estilos.EstilizarLabel(LblFecha);
-            Estilos.EstilizarLabel(label2);
-            Estilos.EstilizarLabel(label1);
-            Estilos.EstilizarLabel(lblcount);
-
-            Estilos.EstilizarTextBox(TbNombre);
-            Estilos.EstilizarTextBox(TbFecha);
-            Estilos.EstilizarTextBox(TbHora);
-            Estilos.EstilizarTextBox(TbEmail);
-
-            Estilos.EstilizarRadioButtonComoBoton(RbPersonas);
-            Estilos.EstilizarRadioButtonComoBoton(RbGatos);
-            Estilos.EstilizarRadioButtonComoBoton(RbCarros);
-
-            Estilos.EstilizarDataGridView(dataGridView1);
-
-            Estilos.EstilizarImageBoxLive(IBMedia);
-            Estilos.EstilizarImageBoxProcesado(IBRostro);
-            Estilos.EstilizarImageBoxProcesado(IBAlmacenada);
+            raiz.Controls.Add(CrearTarjetaMedia(), 0, 0);
+            raiz.Controls.Add(CrearColumnaRostros(), 1, 0);
+            raiz.Controls.Add(CrearTarjetaRegistros(), 2, 0);
+            Content.Controls.Add(raiz);
         }
 
-        private void FrmReconoce2_Load(object sender, EventArgs e)
+        private UiCard CrearTarjetaMedia()
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 16, 0),
+                Padding = new Padding(16, 14, 16, 14)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 4
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label titulo = new Label
+            {
+                Text = "Cámara o video",
+                Font = Theme.Seccion,
+                ForeColor = Theme.Texto,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+
+            IBMedia = new Emgu.CV.UI.ImageBox();
+            Panel marco = Ui.MarcoImagen(IBMedia);
+
+            FlowLayoutPanel modos = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 10, 0, 4)
+            };
+
+            RbPersonas = new RadioButton { Text = "Personas", TabIndex = 1 };
+            RbGatos = new RadioButton { Text = "Gatos", TabIndex = 2 };
+            RbCarros = new RadioButton { Text = "Carros", TabIndex = 3 };
+            Ui.EstilizarRadioComoBoton(RbPersonas);
+            Ui.EstilizarRadioComoBoton(RbGatos);
+            Ui.EstilizarRadioComoBoton(RbCarros);
+            RbPersonas.Size = new Size(96, 32);
+            RbGatos.Size = new Size(96, 32);
+            RbCarros.Size = new Size(96, 32);
+
+            RbPersonas.Checked = true;
+            RbPersonas.CheckedChanged += RecognitionMode_CheckedChanged;
+            RbGatos.CheckedChanged += RecognitionMode_CheckedChanged;
+            RbCarros.CheckedChanged += RecognitionMode_CheckedChanged;
+
+            modos.Controls.Add(RbPersonas);
+            modos.Controls.Add(RbGatos);
+            modos.Controls.Add(RbCarros);
+
+            FlowLayoutPanel acciones = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 6, 0, 0)
+            };
+
+            BtnFoto = CrearBoton("Cargar foto", Icons.Imagen, UiButtonKind.Outline, 4, 116);
+            BtnFoto.Click += BtnFoto_Click;
+
+            BtnVideo = CrearBoton("Webcam", Icons.Camara, UiButtonKind.Primary, 5, 108);
+            BtnVideo.Click += BtnVideo_Click;
+
+            BtnArchivoVideo = CrearBoton("Video", Icons.Video, UiButtonKind.Outline, 6, 96);
+            BtnArchivoVideo.Click += BtnArchivoVideo_Click;
+
+            BtnPausa = CrearBoton("Pausar", Icons.Pausa, UiButtonKind.Accent, 7, 104);
+            BtnPausa.Enabled = false;
+            BtnPausa.Click += BtnPausa_Click;
+
+            acciones.Controls.Add(BtnFoto);
+            acciones.Controls.Add(BtnVideo);
+            acciones.Controls.Add(BtnArchivoVideo);
+            acciones.Controls.Add(BtnPausa);
+
+            layout.Controls.Add(titulo, 0, 0);
+            layout.Controls.Add(marco, 0, 1);
+            layout.Controls.Add(modos, 0, 2);
+            layout.Controls.Add(acciones, 0, 3);
+            tarjeta.Controls.Add(layout);
+            return tarjeta;
+        }
+
+        private Control CrearColumnaRostros()
+        {
+            TableLayoutPanel columna = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(0)
+            };
+            columna.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            columna.RowStyles.Add(new RowStyle(SizeType.Percent, 55F));
+            columna.RowStyles.Add(new RowStyle(SizeType.Percent, 45F));
+
+            columna.Controls.Add(CrearTarjetaRostroDetectado(), 0, 0);
+            columna.Controls.Add(CrearTarjetaRostroAlmacenado(), 0, 1);
+            return columna;
+        }
+
+        private UiCard CrearTarjetaRostroDetectado()
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 16, 12),
+                Padding = new Padding(14, 12, 14, 12)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 3
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label titulo = new Label
+            {
+                Text = "Rostro detectado",
+                Font = Theme.Seccion,
+                ForeColor = Theme.Texto,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+
+            IBRostro = new Emgu.CV.UI.ImageBox();
+            Panel marco = Ui.MarcoImagen(IBRostro);
+
+            TableLayoutPanel navegacion = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 30,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0, 8, 0, 0)
+            };
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36F));
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            navegacion.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36F));
+            navegacion.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+
+            BtnLeft = new UiButton
+            {
+                Kind = UiButtonKind.Outline,
+                IconGlyph = Icons.Izquierda,
+                Size = new Size(34, 28),
+                Margin = new Padding(0),
+                TabIndex = 8
+            };
+            BtnLeft.Click += BtnLeft_Click;
+
+            lblcount = new UiBadge
+            {
+                Text = "0/0",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(5, 2, 5, 2)
+            };
+
+            BtnRight = new UiButton
+            {
+                Kind = UiButtonKind.Outline,
+                IconGlyph = Icons.Derecha,
+                Size = new Size(34, 28),
+                Margin = new Padding(0),
+                TabIndex = 9
+            };
+            BtnRight.Click += BtnRight_Click;
+
+            navegacion.Controls.Add(BtnLeft, 0, 0);
+            navegacion.Controls.Add(lblcount, 1, 0);
+            navegacion.Controls.Add(BtnRight, 2, 0);
+
+            layout.Controls.Add(titulo, 0, 0);
+            layout.Controls.Add(marco, 0, 1);
+            layout.Controls.Add(navegacion, 0, 2);
+            tarjeta.Controls.Add(layout);
+            return tarjeta;
+        }
+
+        private UiCard CrearTarjetaRostroAlmacenado()
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 16, 0),
+                Padding = new Padding(14, 12, 14, 12)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 3
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label titulo = new Label
+            {
+                Text = "Rostro almacenado",
+                Font = Theme.Seccion,
+                ForeColor = Theme.Texto,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+
+            IBAlmacenada = new Emgu.CV.UI.ImageBox();
+            Panel marco = Ui.MarcoImagen(IBAlmacenada);
+
+            Label ayuda = new Label
+            {
+                Text = "Selecciona un registro de la tabla",
+                Font = Theme.Pequena,
+                ForeColor = Theme.TextoTenue,
+                AutoSize = true,
+                Margin = new Padding(0, 6, 0, 0)
+            };
+
+            layout.Controls.Add(titulo, 0, 0);
+            layout.Controls.Add(marco, 0, 1);
+            layout.Controls.Add(ayuda, 0, 2);
+            tarjeta.Controls.Add(layout);
+            return tarjeta;
+        }
+
+        private UiCard CrearTarjetaRegistros()
+        {
+            UiCard tarjeta = new UiCard
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0),
+                Padding = new Padding(16, 14, 16, 14)
+            };
+
+            TableLayoutPanel layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                ColumnCount = 1,
+                RowCount = 9
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int i = 0; i < 9; i++)
+            {
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
+
+            layout.RowStyles[1] = new RowStyle(SizeType.Percent, 100F);
+
+            Label titulo = new Label
+            {
+                Text = "Registros guardados",
+                Font = Theme.Seccion,
+                ForeColor = Theme.Texto,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+
+            dataGridView1 = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 2, 0, 10),
+                TabIndex = 10
+            };
+            Ui.EstilizarGrid(dataGridView1);
+            dataGridView1.CellContentClick += dataGridView1_CellContentClick;
+
+            TbNombre = new UiTextBox
+            {
+                PlaceholderText = "Nombre de la persona",
+                TabIndex = 11
+            };
+
+            TbFecha = new UiTextBox
+            {
+                ReadOnly = true,
+                TabIndex = 12
+            };
+
+            TbHora = new UiTextBox
+            {
+                ReadOnly = true,
+                TabIndex = 13
+            };
+
+            TbEmail = new UiTextBox
+            {
+                PlaceholderText = "correo@ejemplo.com",
+                IconGlyph = Icons.Email,
+                TabIndex = 14
+            };
+
+            TableLayoutPanel acciones = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 40,
+                BackColor = Color.Transparent,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = new Padding(0, 8, 0, 0)
+            };
+            acciones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34F));
+            acciones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
+            acciones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26F));
+            acciones.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            BtnGuardar = CrearBoton("Guardar", Icons.Guardar, UiButtonKind.Primary, 15, 0);
+            BtnGuardar.Dock = DockStyle.Fill;
+            BtnGuardar.Margin = new Padding(0, 0, 6, 0);
+            BtnGuardar.Click += BtnGuardar_Click;
+
+            BtnEmail = CrearBoton("Enviar correo", Icons.Email, UiButtonKind.Accent, 16, 0);
+            BtnEmail.Dock = DockStyle.Fill;
+            BtnEmail.Margin = new Padding(0, 0, 6, 0);
+            BtnEmail.Click += BtnEmail_Click;
+
+            BtnCerrar = CrearBoton("Cerrar", Icons.Cancelar, UiButtonKind.Danger, 17, 0);
+            BtnCerrar.Dock = DockStyle.Fill;
+            BtnCerrar.Margin = new Padding(0);
+            BtnCerrar.Click += BtnCerrar_Click;
+
+            acciones.Controls.Add(BtnGuardar, 0, 0);
+            acciones.Controls.Add(BtnEmail, 1, 0);
+            acciones.Controls.Add(BtnCerrar, 2, 0);
+
+            layout.Controls.Add(titulo, 0, 0);
+            layout.Controls.Add(dataGridView1, 0, 1);
+            layout.Controls.Add(CrearFilaCampo("Nombre", TbNombre), 0, 2);
+            layout.Controls.Add(CrearFilaCampo("Fecha", TbFecha), 0, 3);
+            layout.Controls.Add(CrearFilaCampo("Hora", TbHora), 0, 4);
+            layout.Controls.Add(CrearFilaCampo("Correo", TbEmail), 0, 5);
+            layout.Controls.Add(acciones, 0, 7);
+            tarjeta.Controls.Add(layout);
+            return tarjeta;
+        }
+
+        private static Control CrearFilaCampo(string etiqueta, Control campo)
+        {
+            TableLayoutPanel fila = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            fila.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 62F));
+            fila.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            fila.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Label lbl = new Label
+            {
+                Text = etiqueta,
+                Font = Theme.Cuerpo,
+                ForeColor = Theme.TextoSecundario,
+                AutoSize = true,
+                Margin = new Padding(0, 10, 0, 0)
+            };
+
+            campo.Dock = DockStyle.Fill;
+            campo.Margin = new Padding(0);
+            fila.Controls.Add(lbl, 0, 0);
+            fila.Controls.Add(campo, 1, 0);
+            return fila;
+        }
+
+        private static UiButton CrearBoton(string texto, string icono, UiButtonKind kind, int tabIndex, int ancho)
+        {
+            return new UiButton
+            {
+                Kind = kind,
+                Text = texto,
+                IconGlyph = icono,
+                Size = ancho > 0 ? new Size(ancho, 36) : new Size(120, 36),
+                Margin = new Padding(0, 0, 8, 0),
+                TabIndex = tabIndex
+            };
+        }
+
+
+        private void FrmReconoce2_Load(object? sender, EventArgs e)
         {
             LoadRostrosGrid();
             LoadDetectors(_recognitionMode);
         }
 
-        private void BtnCerrar_Click(object sender, EventArgs e)
+        private void BtnCerrar_Click(object? sender, EventArgs e)
         {
             Close();
         }
 
-        private void FrmReconoce2_FormClosing(object sender, FormClosingEventArgs e)
+        private void FrmReconoce2_FormClosing(object? sender, FormClosingEventArgs e)
         {
             StopWebCam();
             StopVideoPlayback();
@@ -123,7 +548,7 @@ namespace Vision_Por_Computadora_EMGU
             _imagenActual?.Dispose();
         }
 
-        private void BtnFoto_Click(object sender, EventArgs e)
+        private void BtnFoto_Click(object? sender, EventArgs e)
         {
             using OpenFileDialog ofd = new();
             ofd.Title = "Selecciona una imagen";
@@ -135,7 +560,7 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void BtnVideo_Click(object sender, EventArgs e)
+        private void BtnVideo_Click(object? sender, EventArgs e)
         {
             if (_running) return;
 
@@ -169,7 +594,7 @@ namespace Vision_Por_Computadora_EMGU
             _captureThread.Start();
         }
 
-        private void BtnArchivoVideo_Click(object sender, EventArgs e)
+        private void BtnArchivoVideo_Click(object? sender, EventArgs e)
         {
             if (_videoPlaybackRunning) return;
 
@@ -209,7 +634,7 @@ namespace Vision_Por_Computadora_EMGU
             _videoThread.Start();
         }
 
-        private void BtnPausa_Click(object sender, EventArgs e)
+        private void BtnPausa_Click(object? sender, EventArgs e)
         {
             if (!_running && !_videoPlaybackRunning) return;
 
@@ -221,7 +646,7 @@ namespace Vision_Por_Computadora_EMGU
             SetPauseButtonState(true, _isPaused ? "Reanudar" : "Pausar");
         }
 
-        private void RecognitionMode_CheckedChanged(object sender, EventArgs e)
+        private void RecognitionMode_CheckedChanged(object? sender, EventArgs e)
         {
             RecognitionMode selectedMode = RbCarros.Checked
                 ? RecognitionMode.Carros
@@ -237,7 +662,7 @@ namespace Vision_Por_Computadora_EMGU
             LoadDetectors(selectedMode);
         }
 
-        private void BtnLeft_Click(object sender, EventArgs e)
+        private void BtnLeft_Click(object? sender, EventArgs e)
         {
             lock (_facesLock)
             {
@@ -251,7 +676,7 @@ namespace Vision_Por_Computadora_EMGU
             UpdateFaceNavigationUI();
         }
 
-        private void BtnRight_Click(object sender, EventArgs e)
+        private void BtnRight_Click(object? sender, EventArgs e)
         {
             lock (_facesLock)
             {
@@ -265,7 +690,7 @@ namespace Vision_Por_Computadora_EMGU
             UpdateFaceNavigationUI();
         }
 
-        private void BtnGuardar_Click(object sender, EventArgs e)
+        private void BtnGuardar_Click(object? sender, EventArgs e)
         {
             if (!AppConfig.MySql.IsConfigured)
             {
@@ -311,7 +736,7 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private async void BtnEmail_Click(object sender, EventArgs e)
+        private async void BtnEmail_Click(object? sender, EventArgs e)
         {
             if (!AppConfig.Email.IsConfigured)
             {
@@ -384,6 +809,11 @@ namespace Vision_Por_Computadora_EMGU
         /// </summary>
         private static void MostrarAvisoMySqlNoConfigurado()
         {
+            if (Silencioso)
+            {
+                return;
+            }
+
             MessageBox.Show(
                 "La base de datos no está configurada.\n\n" +
                 $"Defina MySql:ConnectionString en:\n{AppConfig.LocalConfigPath}\n\n" +
@@ -404,7 +834,7 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void dataGridView1_CellContentClick(object sender, DataGridViewCellEventArgs e)
+        private void dataGridView1_CellContentClick(object? sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex < 0) return;
 
@@ -836,7 +1266,10 @@ namespace Vision_Por_Computadora_EMGU
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error al cargar los rostros: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!Silencioso)
+                {
+                    MessageBox.Show($"Error al cargar los rostros: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
         }
 
