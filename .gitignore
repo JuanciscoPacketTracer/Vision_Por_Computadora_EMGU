@@ -361,3 +361,13 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# =============================================================================
+# Configuración local con credenciales  (NO versionar)
+# Copia appsettings.json a appsettings.local.json y coloca ahí tus claves.
+# =============================================================================
+appsettings.local.json
+appsettings.*.local.json
+*.local.json
+.env
+.env.*

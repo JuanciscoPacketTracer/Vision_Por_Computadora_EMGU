@@ -6,26 +6,60 @@ using System.Threading.Tasks;
 
 namespace Vision_Por_Computadora_EMGU
 {
+    /// <summary>
+    /// Envío de imágenes capturadas por correo electrónico.
+    /// Las credenciales se toman de <see cref="AppConfig.Email"/> (appsettings.local.json o variables de entorno),
+    /// nunca del código fuente.
+    /// </summary>
     public class EmailService
     {
-        private const string SenderEmail = "hernandezcamachojuanfrancisco@gmail.com";
-        private const string AppPassword = "dkywufhsmgynwfzc";
-        private const string SmtpServer = "smtp.gmail.com";
-        private const int SmtpPort = 587;
-        private const string DefaultRecipientEmail = "juanhdzcam11@gmail.com";
+        private readonly EmailSettings _settings;
 
-        public async Task SendCapturedImageEmailAsync(byte[] imageBytes, string imageName, DateTime captureDate)
+        /// <summary>
+        /// Crea el servicio validando que la cuenta remitente esté configurada.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">
+        /// Cuando falta <c>Email:SenderEmail</c> o <c>Email:SenderAppPassword</c>.
+        /// </exception>
+        public EmailService()
         {
-            await SendCapturedImageEmailAsyncToCustomEmail(imageBytes, imageName, captureDate, DefaultRecipientEmail, null);
+            _settings = AppConfig.Email;
+
+            if (!_settings.IsConfigured)
+            {
+                throw new InvalidOperationException(
+                    "El envío de correo no está configurado.\n\n" +
+                    $"Defina Email:SenderEmail y Email:SenderAppPassword en:\n{AppConfig.LocalConfigPath}\n\n" +
+                    $"o use las variables de entorno {AppConfig.EnvironmentPrefix}Email__SenderEmail y " +
+                    $"{AppConfig.EnvironmentPrefix}Email__SenderAppPassword.");
+            }
         }
 
+        /// <summary>
+        /// Envía la imagen al destinatario predeterminado configurado en <c>Email:DefaultRecipient</c>.
+        /// </summary>
+        public Task SendCapturedImageEmailAsync(byte[] imageBytes, string imageName, DateTime captureDate)
+        {
+            if (string.IsNullOrWhiteSpace(_settings.DefaultRecipient))
+            {
+                throw new InvalidOperationException(
+                    $"No hay destinatario predeterminado. Defina Email:DefaultRecipient en:\n{AppConfig.LocalConfigPath}");
+            }
+
+            return SendCapturedImageEmailAsyncToCustomEmail(
+                imageBytes, imageName, captureDate, _settings.DefaultRecipient, null);
+        }
+
+        /// <summary>
+        /// Envía la imagen a un destinatario específico.
+        /// </summary>
         public async Task SendCapturedImageEmailAsyncToCustomEmail(byte[] imageBytes, string imageName, DateTime captureDate, string recipientEmail, string? additionalInfo = null)
         {
             try
             {
                 using (var message = new MimeMessage())
                 {
-                    message.From.Add(new MailboxAddress("Vision por Computadora", SenderEmail));
+                    message.From.Add(new MailboxAddress("Vision por Computadora", _settings.SenderEmail));
                     message.To.Add(new MailboxAddress("Destinatario", recipientEmail));
 
                     string captureDateTime = $"{captureDate:dd/MM/yyyy} a las {captureDate:HH:mm:ss}";
@@ -47,8 +81,8 @@ namespace Vision_Por_Computadora_EMGU
 
                     using (var client = new SmtpClient())
                     {
-                        await client.ConnectAsync(SmtpServer, SmtpPort, SecureSocketOptions.StartTls);
-                        await client.AuthenticateAsync(SenderEmail, AppPassword);
+                        await client.ConnectAsync(_settings.SmtpHost, _settings.SmtpPort, SecureSocketOptions.StartTls);
+                        await client.AuthenticateAsync(_settings.SenderEmail, _settings.AppPassword);
                         await client.SendAsync(message);
                         await client.DisconnectAsync(true);
                     }

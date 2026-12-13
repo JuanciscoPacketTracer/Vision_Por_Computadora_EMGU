@@ -15,7 +15,13 @@ namespace Vision_Por_Computadora_EMGU
 {
     public partial class FrmReconoce2 : Form
     {
-        private const string ConnectionString = "Server=localhost;Database=ReconocimientoDB;Uid=root;Pwd=rootroot;";
+        /// <summary>
+        /// Cadena de conexión tomada de la configuración (appsettings.local.json o variables de entorno).
+        /// Nunca se escribe en el código fuente.
+        /// </summary>
+        private static string ConnectionString => AppConfig.MySql.ConnectionString;
+
+        private static bool _avisoConfiguracionMostrado;
 
         private enum RecognitionMode
         {
@@ -261,6 +267,12 @@ namespace Vision_Por_Computadora_EMGU
 
         private void BtnGuardar_Click(object sender, EventArgs e)
         {
+            if (!AppConfig.MySql.IsConfigured)
+            {
+                MostrarAvisoMySqlNoConfigurado();
+                return;
+            }
+
             DateTime now = DateTime.Now;
             TbFecha.Text = now.ToString("yyyy-MM-dd");
             TbHora.Text = now.ToString("HH:mm:ss");
@@ -299,8 +311,19 @@ namespace Vision_Por_Computadora_EMGU
             }
         }
 
-        private void BtnEmail_Click(object sender, EventArgs e)
+        private async void BtnEmail_Click(object sender, EventArgs e)
         {
+            if (!AppConfig.Email.IsConfigured)
+            {
+                MessageBox.Show(
+                    "El envío de correo no está configurado.\n\n" +
+                    $"Defina Email:SenderEmail y Email:SenderAppPassword en:\n{AppConfig.LocalConfigPath}\n\n" +
+                    $"o use las variables de entorno {AppConfig.EnvironmentPrefix}Email__SenderEmail y " +
+                    $"{AppConfig.EnvironmentPrefix}Email__SenderAppPassword.",
+                    "Configuración de correo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             string email = TbEmail.Text.Trim();
             if (string.IsNullOrWhiteSpace(email))
             {
@@ -334,7 +357,19 @@ namespace Vision_Por_Computadora_EMGU
                 string additionalInfo = $"\n\nID: {_selectedRostroId}\nNombre: {_selectedRostroNombre}\nFecha: {_selectedRostroFecha:dd/MM/yyyy}";
 
                 EmailService emailService = new();
-                _ = emailService.SendCapturedImageEmailAsyncToCustomEmail(imagenBytes, imageName, now, email, additionalInfo);
+
+                BtnEmail.Enabled = false;
+                try
+                {
+                    await emailService.SendCapturedImageEmailAsyncToCustomEmail(imagenBytes, imageName, now, email, additionalInfo);
+                }
+                finally
+                {
+                    if (!IsDisposed)
+                    {
+                        BtnEmail.Enabled = true;
+                    }
+                }
 
                 MessageBox.Show("Correo enviado correctamente.", "Éxito", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
@@ -342,6 +377,18 @@ namespace Vision_Por_Computadora_EMGU
             {
                 MessageBox.Show($"Error al enviar correo: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        /// <summary>
+        /// Aviso único al usuario cuando falta la cadena de conexión de MySQL.
+        /// </summary>
+        private static void MostrarAvisoMySqlNoConfigurado()
+        {
+            MessageBox.Show(
+                "La base de datos no está configurada.\n\n" +
+                $"Defina MySql:ConnectionString en:\n{AppConfig.LocalConfigPath}\n\n" +
+                $"o use la variable de entorno {AppConfig.EnvironmentPrefix}MySql__ConnectionString.",
+                "Configuración de MySQL", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private bool IsValidEmail(string email)
@@ -767,6 +814,17 @@ namespace Vision_Por_Computadora_EMGU
 
         private void LoadRostrosGrid()
         {
+            if (!AppConfig.MySql.IsConfigured)
+            {
+                dataGridView1.DataSource = null;
+                if (!_avisoConfiguracionMostrado)
+                {
+                    _avisoConfiguracionMostrado = true;
+                    MostrarAvisoMySqlNoConfigurado();
+                }
+                return;
+            }
+
             try
             {
                 using MySqlConnection connection = new(ConnectionString);
@@ -796,6 +854,12 @@ namespace Vision_Por_Computadora_EMGU
 
         private void LoadStoredImageIntoAlmacenada(int idRostro)
         {
+            if (!AppConfig.MySql.IsConfigured)
+            {
+                MostrarAvisoMySqlNoConfigurado();
+                return;
+            }
+
             try
             {
                 using MySqlConnection connection = new(ConnectionString);
